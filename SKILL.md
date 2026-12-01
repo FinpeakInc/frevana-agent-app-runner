@@ -5,6 +5,8 @@ description: Prepare a Frevana Agent App share link and run its packaged jobs in
 
 # Run a Frevana Agent App
 
+This workflow uses Frevana Runner to run an Agent App in the current chat. It does not require Frevana Desktop to be installed or running.
+
 If this chat cannot run commands on the user's computer (for example, a web chat with only a hosted sandbox), stop before installation. In the user's language, ask them to paste the same prompt into a desktop session with local command access, such as ChatGPT Desktop or Claude Code on desktop. Do not ask them to paste this guide or upload App files.
 
 ## Install or reuse the runner
