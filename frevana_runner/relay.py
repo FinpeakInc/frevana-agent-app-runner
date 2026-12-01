@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from keyring.errors import KeyringError
 
 from .auth import ApiError, RunnerError
+from .credits import CreditErrorObserver
 
 HOP = {
     "connection",
@@ -61,7 +62,9 @@ def body_chunks(handler, length, chunked):
 
 
 @contextlib.contextmanager
-def forwarding(credentials, grant, initial_token, *, allow_request=None):
+def forwarding(
+    credentials, grant, initial_token, *, allow_request=None, on_credit_error=None
+):
     prefix = "/" + secrets.token_urlsafe(32)
     upstream = urlsplit(credentials.business_api)
 
@@ -157,9 +160,23 @@ def forwarding(credentials, grant, initial_token, *, allow_request=None):
                 self.end_headers()
                 started = True
                 if self.command != "HEAD":
+                    observer = (
+                        CreditErrorObserver(
+                            response.status,
+                            response.getheader("Content-Type", ""),
+                            on_credit_error,
+                            response.getheader("Content-Encoding", ""),
+                        )
+                        if on_credit_error
+                        else None
+                    )
                     while data := response.read1(65536):
+                        if observer:
+                            observer.feed(data)
                         self.wfile.write(data)
                         self.wfile.flush()
+                    if observer:
+                        observer.finish()
             except (OSError, ValueError, http.client.HTTPException):
                 if not started:
                     self.send_error(

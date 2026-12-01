@@ -103,8 +103,11 @@ def run_cli(environment, upstream, action, arguments):
     if action == "exec":
         session = replace(upstream, access_token=secrets.token_urlsafe(32))
 
-    def relay_with_app_session(_credentials, user, child_token):
-        return forwarding(upstream, user, child_token, allow_request=allowed_request)
+    def relay_with_app_session(_credentials, user, child_token, *, on_credit_error=None):
+        return forwarding(
+            upstream, user, child_token,
+            allow_request=allowed_request, on_credit_error=on_credit_error,
+        )
 
     with (
         patch.object(cli, "Credentials", return_value=session),
