@@ -9,6 +9,7 @@ from pathlib import Path
 from keyring.errors import KeyringError
 
 from .auth import ORIGINS, Credentials, RunnerError
+from .credits import credit_notice, get_credits
 from .packs import key, prepare, prepared, share_code, share_environment, write_json
 from .relay import forwarding
 
@@ -20,6 +21,9 @@ def main(argv=None):
     )
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("prepare").add_argument("share")
+    sub.add_parser(
+        "credits", help="Check the authorized account's balance and billing links"
+    ).add_argument("share")
     run = sub.add_parser("exec")
     run.add_argument("share")
     run.add_argument("command", nargs=argparse.REMAINDER)
@@ -40,6 +44,10 @@ def main(argv=None):
         if args.action == "prepare":
             print(json.dumps(prepare(credentials, code), ensure_ascii=False))
             return 0
+        if args.action == "credits":
+            balance = get_credits(credentials)
+            print(json.dumps(balance, ensure_ascii=False))
+            return 0 if balance["balance_status"] == "known" else 1
         session = credentials.token()
         app = prepared(credentials, code, session["grant_id"])
         if args.action == "result":
@@ -56,7 +64,10 @@ def main(argv=None):
         if not command:
             parser.error("exec needs a command after --")
         with forwarding(
-            credentials, session["grant_id"], session["access_token"]
+            credentials,
+            session["grant_id"],
+            session["access_token"],
+            on_credit_error=credit_notice(environment),
         ) as base:
             env = dict(
                 os.environ,
