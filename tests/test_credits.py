@@ -435,6 +435,7 @@ class CreditRelayTests(unittest.TestCase):
     ):
         requests = []
         balance = [0]
+        attributed = {}
 
         class Api(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -450,15 +451,31 @@ class CreditRelayTests(unittest.TestCase):
                 requests.append(("POST", self.path))
                 self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 if self.path.endswith("/first"):
+                    attributed[self.headers["x-frevana-agent-run-id"]] = 0.25
                     self.respond(200, {"id": "existing-job"})
                 elif balance[0] == 0:
                     self.respond(400, {"code": "insufficient_credits"})
                 else:
+                    attributed[self.headers["x-frevana-agent-run-id"]] += 0.75
                     self.respond(200, {"result": "remaining output"})
 
             def do_GET(self):
                 requests.append(("GET", self.path))
-                if self.path.endswith("/subscriptions/user"):
+                if self.path.startswith(
+                    "/agent-app-external-run/credits/usage-by-run?"
+                ):
+                    run_id = parse_qs(urlsplit(self.path).query)["run_id"][0]
+                    self.respond(
+                        200,
+                        [
+                            {
+                                "run_id": run_id,
+                                "team_id": "instance",
+                                "credits_consumed": attributed[run_id],
+                            }
+                        ],
+                    )
+                elif self.path.endswith("/subscriptions/user"):
                     self.respond(
                         200, {"credits": {"total_available_credits": balance[0]}}
                     )
@@ -470,6 +487,8 @@ from pathlib import Path
 root = Path(os.environ['AEO_DATA_ROOT'])
 base = os.environ['FREVANA_API_BASE_URL']
 headers = {'Authorization': 'Bearer ' + os.environ['FREVANA_TOKEN']}
+headers['x-frevana-agent-run-id'] = os.environ['FREVANA_AGENT_RUN_ID']
+headers['x-frevana-agent-app-instance-id'] = os.environ['FREVANA_AGENT_APP_INSTANCE_ID']
 def call(path, post=False):
     return json.load(u.urlopen(u.Request(base + path, data=b'{}' if post else None, headers=headers)))
 saved = root / 'job.json'
@@ -499,10 +518,18 @@ print('finished without redoing first step')
             creds = credentials(api=api)
             share = "https://frevana.com/agentapp/s/sample"
             with (
+                patch.object(Path, "home", return_value=Path(tmp)),
                 patch("frevana_runner.cli.Credentials", return_value=creds),
                 patch(
                     "frevana_runner.cli.prepared",
-                    return_value={"pack_root": tmp, "data_root": tmp},
+                    return_value={
+                        "pack_root": tmp,
+                        "data_root": tmp,
+                        "share_id": "share",
+                        "agent_app_id": "app",
+                        "auth_id": "user",
+                        "app_instance_id": "instance",
+                    },
                 ),
                 patch("frevana_runner.cli.subprocess.run", side_effect=run),
                 redirect_stderr(io.StringIO()) as stderr,
@@ -510,6 +537,11 @@ print('finished without redoing first step')
             ):
                 command = ["exec", share, "--", sys.executable, "-c", script]
                 self.assertEqual(cli.main(command), 7)
+                events = [
+                    json.loads(line) for line in stderr.getvalue().splitlines() if line
+                ]
+                run_id = events[0]["run_id"]
+                self.assertEqual(events[-1]["credits_consumed"], 0.25)
                 existing = (Path(tmp) / "completed.txt").stat().st_mtime_ns
                 self.assertEqual(child_results[0].stdout, b"partial output retained\n")
                 self.assertEqual(child_results[0].stderr, b"script diagnostic\n")
@@ -523,7 +555,9 @@ print('finished without redoing first step')
                 balance[0] = 5
                 self.assertEqual(cli.main(["credits", share]), 0)
                 self.assertEqual(json.loads(stdout.getvalue())["available_credits"], 5)
-                self.assertEqual(cli.main(command), 0)
+                self.assertEqual(
+                    cli.main(["exec", "--run-id", run_id, *command[1:]]), 0
+                )
                 self.assertEqual(
                     child_results[1].stdout, b"finished without redoing first step\n"
                 )
@@ -533,19 +567,32 @@ print('finished without redoing first step')
                 self.assertEqual(
                     (Path(tmp) / "remaining.txt").read_text(), "remaining output"
                 )
-                self.assertEqual(len(stderr.getvalue().strip().splitlines()), 1)
+                events = [
+                    json.loads(line) for line in stderr.getvalue().splitlines() if line
+                ]
                 self.assertEqual(
-                    json.loads(stderr.getvalue())["event"], "frevana_credit_required"
+                    sum(e["event"] == "frevana_credit_required" for e in events), 1
                 )
+                self.assertEqual(
+                    [
+                        e["run_id"]
+                        for e in events
+                        if e["event"] == "frevana_run_started"
+                    ],
+                    [run_id, run_id],
+                )
+                self.assertEqual(events[-1]["credits_consumed"], 1)
         prefix = "/agent-app-external-run"
         self.assertEqual(
             requests,
             [
                 ("POST", prefix + "/first"),
                 ("POST", prefix + "/remaining"),
+                ("GET", prefix + "/credits/usage-by-run?run_id=" + run_id),
                 ("GET", prefix + "/subscriptions/user"),
                 ("GET", prefix + "/subscriptions/user"),
                 ("GET", prefix + "/jobs/existing-job"),
                 ("POST", prefix + "/remaining"),
+                ("GET", prefix + "/credits/usage-by-run?run_id=" + run_id),
             ],
         )

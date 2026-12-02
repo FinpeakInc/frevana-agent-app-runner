@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import zipfile
+from http.client import HTTPException
 from pathlib import Path
 
 from keyring.errors import KeyringError
@@ -12,6 +13,7 @@ from .auth import ORIGINS, Credentials, RunnerError
 from .credits import credit_notice, get_credits
 from .packs import key, prepare, prepared, share_code, share_environment, write_json
 from .relay import forwarding
+from .runs import emit_event, get_usage, read_run, report_usage, start_run
 
 
 def main(argv=None):
@@ -25,8 +27,15 @@ def main(argv=None):
         "credits", help="Check the authorized account's balance and billing links"
     ).add_argument("share")
     run = sub.add_parser("exec")
+    run.add_argument(
+        "--run-id",
+        help="Reuse a prior run for subsequent steps or recovery (before share)",
+    )
     run.add_argument("share")
     run.add_argument("command", nargs=argparse.REMAINDER)
+    usage = sub.add_parser("usage", help="Read the attributed credits for a saved run")
+    usage.add_argument("share")
+    usage.add_argument("run_id")
     result = sub.add_parser("result")
     result.add_argument("share")
     result.add_argument("job_id")
@@ -48,8 +57,17 @@ def main(argv=None):
             balance = get_credits(credentials)
             print(json.dumps(balance, ensure_ascii=False))
             return 0 if balance["balance_status"] == "known" else 1
+        if args.action == "exec":
+            command = args.command[1:] if args.command[:1] == ["--"] else args.command
+            if not command:
+                parser.error("exec needs a command after --")
         session = credentials.token()
-        app = prepared(credentials, code, session["grant_id"])
+        grant = session["grant_id"]
+        app = prepared(credentials, code, grant, with_instance=args.action == "exec")
+        if args.action == "usage":
+            record = read_run(credentials, app, args.run_id)
+            print(json.dumps(get_usage(credentials, grant, record)))
+            return 0
         if args.action == "result":
             if not any(job["id"] == args.job_id for job in app["jobs"]):
                 raise RunnerError("Unknown job in this snapshot.")
@@ -60,12 +78,11 @@ def main(argv=None):
             else:
                 print(path.read_text(encoding="utf8") if path.exists() else "{}")
             return 0
-        command = args.command[1:] if args.command[:1] == ["--"] else args.command
-        if not command:
-            parser.error("exec needs a command after --")
+        session = credentials.token(expected_grant=grant)
+        record = start_run(credentials, app, args.run_id)
         with forwarding(
             credentials,
-            session["grant_id"],
+            grant,
             session["access_token"],
             on_credit_error=credit_notice(environment),
         ) as base:
@@ -76,17 +93,33 @@ def main(argv=None):
                 FREVANA_TOKEN=session["access_token"],
                 FREVANA_API_BASE=base,
                 FREVANA_API_BASE_URL=base,
+                FREVANA_AGENT_RUN_ID=record["run_id"],
+                FREVANA_AGENT_APP_INSTANCE_ID=record["app_instance_id"],
             )
-            return subprocess.run(
+            emit_event(
+                "frevana_run_started",
+                run_id=record["run_id"],
+                app_instance_id=record["app_instance_id"],
+            )
+            completed = subprocess.run(
                 command, cwd=app["pack_root"], env=env, check=False
-            ).returncode
+            )
+        report_usage(credentials, grant, record)
+        return completed.returncode
     except KeyringError:
         print(
             "frevana-runner: Open your system credential store and try again.",
             file=sys.stderr,
         )
         return 1
-    except (RunnerError, OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+    except (
+        RunnerError,
+        OSError,
+        ValueError,
+        KeyError,
+        zipfile.BadZipFile,
+        HTTPException,
+    ) as e:
         print(f"frevana-runner: {e}", file=sys.stderr)
         return 1
 

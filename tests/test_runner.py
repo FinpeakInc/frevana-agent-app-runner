@@ -37,6 +37,9 @@ class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        home = patch.object(Path, "home", return_value=Path(self.tmp.name))
+        home.start()
+        self.addCleanup(home.stop)
         self.now = 60
         preflight = patch("frevana_runner.auth.check_resource")
         preflight.start()
@@ -229,6 +232,10 @@ assert u.urlopen(u.Request(base+'/jobs/job1',headers=headers)).read()==b'data: c
         reqs = []
 
         def descriptor(*args, **kwargs):
+            if args[0].endswith("/users/me"):
+                return {"id": "user-a"}
+            if kwargs.get("method") == "PUT":
+                return {"team_id": args[0].rsplit("/", 1)[1]}
             reqs.append(kwargs)
             if len(reqs) == 3:
                 raise ApiError(403, "DOWNLOAD_NOT_ALLOWED")
