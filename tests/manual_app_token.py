@@ -3,10 +3,10 @@
 import argparse
 import getpass
 import re
-import secrets
 import sys
 import warnings
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -21,9 +21,8 @@ from frevana_runner.auth import (
     request_json,
     system_keyring,
 )
-from frevana_runner.packs import ensure_instance, share_environment
+from frevana_runner.packs import share_environment
 from frevana_runner.relay import forwarding
-from frevana_runner.runs import get_usage
 
 TEST_SERVICE = "frevana-agent-app-runner.app-token-test"
 
@@ -100,31 +99,10 @@ def app_session(environment, access_token):
 
 
 def run_cli(environment, upstream, action, arguments):
-    # The child gets a per-run bearer. Only the relay uses the App token upstream.
-    session = upstream
-    if action == "exec":
-        session = replace(upstream, access_token=secrets.token_urlsafe(32))
-
-    def relay_with_app_session(_credentials, user, child_token, *, on_credit_error=None):
-        return forwarding(
-            upstream, user, child_token,
-            allow_request=allowed_request, on_credit_error=on_credit_error,
-        )
-
     with (
-        patch.object(cli, "Credentials", return_value=session),
-        patch.object(cli, "forwarding", relay_with_app_session),
-        patch(
-            "frevana_runner.packs.ensure_instance",
-            side_effect=lambda _creds, app, grant: ensure_instance(
-                upstream, app, grant
-            ),
-        ),
-        patch(
-            "frevana_runner.runs.get_usage",
-            side_effect=lambda _creds, grant, record: get_usage(
-                upstream, grant, record
-            ),
+        patch.object(cli, "Credentials", return_value=upstream),
+        patch.object(
+            cli, "forwarding", partial(forwarding, allow_request=allowed_request)
         ),
     ):
         return cli.main(["--environment", environment, action, *arguments])

@@ -9,29 +9,37 @@ This workflow uses Frevana Runner to run an Agent App in the current chat. It do
 
 If this chat cannot run commands on the user's computer (for example, a web chat with only a hosted sandbox), stop before installation. In the user's language, ask them to paste the same prompt into a desktop session with local command access, such as ChatGPT Desktop or Claude Code on desktop. Do not ask them to paste this guide or upload App files.
 
-## Install or reuse the runner
+## Install or upgrade the Runner
 
-Use Python 3.10 or newer on the user's computer. Keep the runner in a user-owned virtual environment at `~/.frevana/agent-app-runner/venvs/0.1.2` (under the user's home directory on Windows too). If this environment already has `frevana-agent-app-runner` version `0.1.2` and its CLI works, reuse it. Otherwise create the environment if needed and install the pinned package from PyPI. The wheel supplies the CLI and its Python modules. Updating the runner reuses the existing authorization and App cache; do not log out or reinstall the App to update it.
+Before the first `prepare` for new work in each chat, run the commands for the user's platform once, even if the CLI already works. Use Python 3.10+ and the user-owned virtual environment at `~/.frevana/agent-app-runner/venv`. This installs or upgrades to the latest compatible stable release on PyPI. Reuse the same executable for the rest of the chat, including every `exec`. Existing authorization and App caches carry over. Do not log out or reinstall the App.
+
+If a task is running or you are resuming one, skip the upgrade and keep using its original executable, even in a new chat. Leave older versioned environments in place for this purpose. Save the executable path with the task's `run_id` and work directory.
 
 On macOS or Linux, choose a Python 3.10+ interpreter for `python3`:
 
 ```sh
-runner_env="$HOME/.frevana/agent-app-runner/venvs/0.1.2"
-python3 -m venv "$runner_env"
-"$runner_env/bin/python" -m pip install "frevana-agent-app-runner==0.1.2"
-"$runner_env/bin/frevana-runner" --help
+runner_env="$HOME/.frevana/agent-app-runner/venv"
+if [ ! -x "$runner_env/bin/python" ]; then
+  python3 -m venv "$runner_env"
+fi
+"$runner_env/bin/python" -m pip install --upgrade frevana-agent-app-runner &&
+  "$runner_env/bin/frevana-runner" --help
 ```
 
 On Windows, use PowerShell with a Python 3.10+ interpreter:
 
 ```powershell
-$runnerEnv = Join-Path $HOME '.frevana/agent-app-runner/venvs/0.1.2'
-py -3 -m venv $runnerEnv
-& "$runnerEnv/Scripts/python.exe" -m pip install "frevana-agent-app-runner==0.1.2"
+$runnerEnv = Join-Path $HOME '.frevana/agent-app-runner/venv'
+if (-not (Test-Path "$runnerEnv/Scripts/python.exe")) {
+    py -3 -m venv $runnerEnv
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the Runner environment.' }
+}
+& "$runnerEnv/Scripts/python.exe" -m pip install --upgrade frevana-agent-app-runner
+if ($LASTEXITCODE -ne 0) { throw 'Could not install or upgrade Frevana Runner.' }
 & "$runnerEnv/Scripts/frevana-runner.exe" --help
 ```
 
-Use that environment's full executable path wherever the steps below say `frevana-runner`. If Python or package installation is unavailable, tell the user which prerequisite failed before continuing.
+Use that environment's full executable path wherever the steps below say `frevana-runner`. If setup or the CLI check fails, stop and tell the user which step failed.
 
 ## Prepare the App and run a task
 
@@ -41,7 +49,7 @@ Use that environment's full executable path wherever the steps below say `frevan
    - If the task is clear, select the matching job and ask only for missing required inputs or prerequisites. If everything is available, continue without showing a task menu or asking the user to repeat their request.
    - If the user only asked to install the App or pasted the share prompt, tell them the App is ready after `prepare` succeeds. When no concrete task can be inferred, briefly explain what the App can do in the user's language. Offer up to three concrete tasks, each with its expected output and required inputs or saved data, then ask the user to choose or describe another goal. Ground suggestions in enabled jobs, their instructions and examples; combine duplicate internal jobs by user-facing outcome rather than listing technical job names. Wait for the user's choice. A share link or a generic request to use the App does not select the first job or authorize a paid task.
    - If the request is outside the App's capabilities, explain the limitation and offer the closest supported tasks, if any. Wait for the user to choose; do not invent capabilities or silently substitute a different task.
-4. Once the task is selected and its required inputs are available, explain any Frevana credit usage before starting a paid job. Start a new task through `frevana-runner exec "<share URL>" -- <program> <args...>`. Save the `run_id` from the `frevana_run_started` JSON event on stderr along with the task's work directory and existing job IDs. For every subsequent step, status check, retry or recovery of that same task, use `frevana-runner exec --run-id "<saved RUN_ID>" "<share URL>" -- <program> <args...>`; put `--run-id` before the share URL. An independent task starts without `--run-id` to get a new ID. The working directory is the package root. When desktop job instructions refer to `../../../skills/...`, use the corresponding `skills/...` path under the returned `pack_root`. The CLI supplies the access token, API addresses, `FREVANA_AGENT_RUN_ID` and `FREVANA_AGENT_APP_INSTANCE_ID` to the child process. Skills that support attribution forward these two IDs with their requests. Keep credentials out of prompts, command arguments, output and reports. A package that hardcodes its API origin needs to support `FREVANA_API_BASE_URL` or `FREVANA_API_BASE` for transparent renewal. Check required local programs and any named external tools before starting paid work.
+4. Once the task is selected and its required inputs are available, explain any Frevana credit usage before starting a paid job. Start a new task through `frevana-runner exec "<share URL>" -- <program> <args...>`. Save the `run_id` from the `frevana_run_started` JSON event on stderr along with the task's work directory and existing job IDs. For every subsequent step, status check, retry or recovery of that same task, use `frevana-runner exec --run-id "<saved RUN_ID>" "<share URL>" -- <program> <args...>`; put `--run-id` before the share URL. An independent task starts without `--run-id` to get a new ID. The working directory is the package root. When desktop job instructions refer to `../../../skills/...`, use the corresponding `skills/...` path under the returned `pack_root`. Skills should append the business path to the current `FREVANA_API_BASE_URL` (or `FREVANA_API_BASE`) and send `FREVANA_TOKEN` as a Bearer token only to that local relay. Read both values anew for each execution, including recovery. The Runner handles the OAuth prefix and token renewal. Skills that support attribution forward the supplied `FREVANA_AGENT_RUN_ID` and `FREVANA_AGENT_APP_INSTANCE_ID` with their requests. Keep credentials out of prompts, command arguments, output and reports. Check required local programs and any named external tools before starting paid work.
 5. For `read_agent_result` use `frevana-runner result "<share URL>" "<job id>"`. To implement `save_agent_result`, pass the complete updated data object as a JSON file with `--save <file>`. The CLI returns the saved file's absolute path. Return the requested result and a link to the local output. Reuse saved results for follow-up questions.
 
 For example, when introducing AEO to a first-time user, recommend a website audit and ask for the website URL; do not start it without a concrete request. Explaining audit findings requires a saved report, carrying out a suggested fix requires a saved action, and drafting an article requires a saved brief. State these prerequisites when suggesting those tasks. Numbered Action or Content Writer jobs are duplicate entry points, not separate suggestions.

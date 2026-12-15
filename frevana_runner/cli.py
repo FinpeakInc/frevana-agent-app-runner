@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import secrets
 import subprocess
 import sys
 import zipfile
@@ -61,8 +62,7 @@ def main(argv=None):
             command = args.command[1:] if args.command[:1] == ["--"] else args.command
             if not command:
                 parser.error("exec needs a command after --")
-        session = credentials.token()
-        grant = session["grant_id"]
+        grant = credentials.token()["grant_id"]
         app = prepared(credentials, code, grant, with_instance=args.action == "exec")
         if args.action == "usage":
             record = read_run(credentials, app, args.run_id)
@@ -78,19 +78,20 @@ def main(argv=None):
             else:
                 print(path.read_text(encoding="utf8") if path.exists() else "{}")
             return 0
-        session = credentials.token(expected_grant=grant)
+        credentials.token(expected_grant=grant)
         record = start_run(credentials, app, args.run_id)
+        local_token = secrets.token_urlsafe(32)
         with forwarding(
             credentials,
             grant,
-            session["access_token"],
+            local_token,
             on_credit_error=credit_notice(environment),
         ) as base:
             env = dict(
                 os.environ,
                 PACK_ROOT=app["pack_root"],
                 AEO_DATA_ROOT=app["data_root"],
-                FREVANA_TOKEN=session["access_token"],
+                FREVANA_TOKEN=local_token,
                 FREVANA_API_BASE=base,
                 FREVANA_API_BASE_URL=base,
                 FREVANA_AGENT_RUN_ID=record["run_id"],

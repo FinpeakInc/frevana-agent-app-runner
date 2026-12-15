@@ -111,20 +111,21 @@ class RuntimeTests(unittest.TestCase):
                     patch(
                         "frevana_runner.auth.request_json", return_value=fresh
                     ) as exchange,
-                    forwarding(self.creds, "grant-a", "first") as base,
+                    forwarding(self.creds, "grant-a", "local") as base,
                 ):
                     code = """import os,urllib.request as u
 base=os.environ['FREVANA_API_BASE_URL']
 headers={'Authorization':'Bearer '+os.environ['FREVANA_TOKEN'],'Idempotency-Key':'unique'}
 assert u.urlopen(u.Request(base+'/submit', data=b'payload',headers=headers)).read()==b'job1'
-assert u.urlopen(u.Request(base+'/jobs/job1',headers=headers)).read()==b'data: complete\\n\\n'
+status = base + '/agent-app-external-run/jobs/job1'
+assert u.urlopen(u.Request(status,headers=headers)).read()==b'data: complete\\n\\n'
 """
                     subprocess.run(
                         [sys.executable, "-c", code],
                         env={
                             **os.environ,
                             "FREVANA_API_BASE_URL": base,
-                            "FREVANA_TOKEN": "first",
+                            "FREVANA_TOKEN": "local",
                         },
                         check=True,
                         timeout=10,

@@ -9,9 +9,9 @@ Help me install this Agent App:
 Follow the instructions at https://frevana.com/SKILL.md
 ```
 
-## Browser authorization
+## Installation and browser authorization
 
-The agent uses Python 3.10+ to install the pinned PyPI package in a user-owned virtual environment, then runs `frevana-runner prepare "<share URL>"`. Platform-specific commands and task instructions are in the [installation guide](https://frevana.com/SKILL.md).
+Before the first `frevana-runner prepare "<share URL>"` for new work in each chat, the agent runs `python -m pip install --upgrade frevana-agent-app-runner` in `~/.frevana/agent-app-runner/venv` with Python 3.10+. This selects the latest compatible stable release on PyPI. The agent reuses that executable throughout the chat and skips upgrades during active tasks and recovery, including in a new chat. Keep older versioned environments available for unfinished tasks. Authorization and App caches survive the switch to the shared environment. See the [installation guide](https://frevana.com/SKILL.md) for platform-specific commands.
 
 The share URL selects dev or production automatically; an explicit `--environment` must match it. On first use, open the printed authorization URL in a browser on this computer, sign in and choose Allow. The Runner receives the callback, stores credentials in the system credential store and renews them automatically. Preparing downloads the App snapshot and makes its jobs and scripts available locally. The agent uses `frevana-runner exec` when you choose a task.
 
@@ -31,7 +31,13 @@ Enable the `agent_app_external_run` scenario and assign the following operations
 - `PUT /ai-team/:team_id` — register an App instance with `type: "skillpack"` (new in 0.1.2).
 - `GET /credits/usage-by-run` — query attributed run consumption (new in 0.1.2).
 
-The Runner calls these routes beneath the environment's OAuth resource path, `/agent-app-external-run`, using its current access token. Before asking the user to authorize, it checks that the public resource metadata advertises the `agent_app_external_run` scope. The server checks current permissions on each request; adding an operation does not require new consent. Existing credentials, including older route-hash scopes, are reused and renewed without changing their grant or package cache. A preparation request rejected with HTTP 403 leaves the authorization intact so it can be reused after access is restored. Enable the new permissions before rolling out 0.1.2, publish the Runner before deploying the matching Web guide, and enable `NEXT_PUBLIC_AGENT_APP_RUNNER_ENABLED=true` independently for each Web environment.
+The Runner calls these routes beneath the environment's OAuth resource path, `/agent-app-external-run`, using its current access token. Before asking the user to authorize, it checks that the public resource metadata advertises the `agent_app_external_run` scope. The server checks current permissions on each request; adding an operation does not require new consent. Existing credentials, including older route-hash scopes, are reused and renewed without changing their grant or package cache. A preparation request rejected with HTTP 403 leaves the authorization intact so it can be reused after access is restored. Enable required permissions before publishing a release that uses them. Set `NEXT_PUBLIC_AGENT_APP_RUNNER_ENABLED=true` independently for each Web environment.
+
+## Frevana API requests from skills
+
+Each `exec` starts a relay at `http://127.0.0.1:<port>` and sets both `FREVANA_API_BASE_URL` and `FREVANA_API_BASE` to that address. Append the business path (for example, `/socialcrawl/tasks`) and send `FREVANA_TOKEN` as a Bearer token only to this relay. Read these values from the environment on every execution, including when resuming with `--run-id`. The token is unique to this execution and expires when the relay closes.
+
+The relay adds `/agent-app-external-run` unless the request already starts with that exact path segment. It replaces the local token with the current OAuth access token before forwarding. Skills that hardcode the public API address cannot use the local token there.
 
 ## App instances and run credit usage
 
@@ -62,7 +68,9 @@ During `exec`, an observed Frevana credit refusal produces at most one JSON even
 
 The agent checks which results actually exist, explains the unfinished steps and offers the existing recharge and upgrade pages. The chat tells the user to use the authorized Frevana account and return with "continue" after purchasing. On return, the agent checks the balance and existing job status, then uses the App's existing resume support. The Runner does not terminate scripts, perform automatic payment or introduce a generic task-resume engine.
 
-## Publish the package and update the website
+## Publish the Runner
+
+Routine releases only require a PyPI upload. Keep the CLI compatible with the live guide so users can upgrade without a Web deployment.
 
 Run these commands from the Runner checkout. The release script uses `uv` and keeps the publishing token in macOS Keychain. On first use or after rotation, create a [PyPI token](https://pypi.org/manage/account/#api-tokens) scoped to `frevana-agent-app-runner` and paste it at the hidden terminal prompt.
 
@@ -70,7 +78,12 @@ Run these commands from the Runner checkout. The release script uses `uv` and ke
 uv run --script scripts/release.py configure-keychain
 ```
 
-1. Set the version in `pyproject.toml` and update the package pins and virtual environment paths in `SKILL.md`. From the release checkout, run `uv run --script scripts/release.py build`. It runs the tests, builds a wheel and source distribution in a fresh directory under `dist/`, checks the metadata and smoke-tests a fresh installation of the wheel.
+1. Set the new version in `pyproject.toml`. Run `uv run --script scripts/release.py build`. It runs the tests, builds a wheel and source distribution in a fresh directory under `dist/`, checks the metadata and smoke-tests a fresh installation of the wheel.
 2. Run `uv run --script scripts/release.py publish <artifact-directory>` with the directory printed by the build. The script uploads the two files, compares their SHA-256 hashes with PyPI and verifies a fresh installation of the exact published version. Keep the same directory for any upload retry. Before rolling out a release with new OAuth operations, verify the deployment prerequisites above and prepare a test share.
-3. With `frevana-web` checked out next to this repo, run `uv run --script scripts/release.py sync-guide`. It checks that both artifacts for the guide's pinned version are on PyPI before copying the Markdown to `frevana-web/public/SKILL.md`. For documentation-only edits, begin here using the existing published pin.
-4. Include the guide in the Web change. After it lands in `master`, run the Web repository's **Deploy Production** workflow from `master` and wait for it to succeed. Run `uv run --script scripts/release.py verify-guide` to compare the production response with the local Markdown. When introducing a new prompt link, switch the Web copy prompt after its destination is live.
+
+## Update the website guide
+
+Edit this repository's `SKILL.md` only when installation or task instructions change. If the guide relies on new Runner behavior, publish and verify the stable release before deploying the guide. Documentation-only changes can ship independently.
+
+1. With `frevana-web` checked out next to this repo, run `uv run --script scripts/release.py sync-guide`. This copies the local guide to `frevana-web/public/SKILL.md` without contacting PyPI.
+2. Include the guide in the Web change. After it lands in `master`, run the Web repository's **Deploy Production** workflow from `master` and wait for it to succeed. Run `uv run --script scripts/release.py verify-guide` to compare the production response with the local Markdown. When introducing a new prompt link, switch the Web copy prompt after its destination is live.

@@ -6,6 +6,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -458,8 +460,24 @@ print('original stderr', file=sys.stderr)
 """
         real_run = subprocess.run
         results = []
+        local_tokens = []
 
         def run(*args, **kwargs):
+            env = kwargs["env"]
+            self.assertRegex(env["FREVANA_API_BASE_URL"], r"^http://127\.0\.0\.1:\d+$")
+            token = env["FREVANA_TOKEN"]
+            self.assertTrue(token)
+            self.assertNotEqual(token, self.creds.token.return_value["access_token"])
+            self.assertNotIn(token, local_tokens)
+            if local_tokens:
+                stale = urllib.request.Request(
+                    env["FREVANA_API_BASE_URL"] + "/submit",
+                    headers={"Authorization": "Bearer " + local_tokens[-1]},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as denied:
+                    urllib.request.urlopen(stale)
+                self.assertEqual(denied.exception.code, 403)
+            local_tokens.append(token)
             result = real_run(*args, **kwargs, capture_output=True)
             results.append(result)
             return result
