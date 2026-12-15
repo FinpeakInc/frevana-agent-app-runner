@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -18,12 +18,17 @@ class SharePromptTests(unittest.TestCase):
     def test_one_login_runs_two_packages_from_their_job_instructions(self):
         jobs = {"paint": "draw", "numbers": "sum"}
         vault = {}
+        events = []
         store = Mock()
         store.get_password.side_effect = lambda service, api: vault.get((service, api))
         store.set_password.side_effect = lambda service, api, value: vault.update({(service, api): value})
         store.delete_password.side_effect = lambda service, api: vault.pop((service, api))
 
-        def descriptor(url, *, method, headers, bearer):
+        def descriptor(url, *, method=None, headers=None, bearer=None, payload=None):
+            if url.endswith("/users/me"):
+                return {"id": "test-user"}
+            if method == "PUT":
+                return {"team_id": url.rsplit("/", 1)[1]}
             self.assertEqual((method, headers, bearer), ("POST", {"x-policy-version": "2"}, "tester"))
             share = url.split("/")[-2]
             return {"share_id": share, "agent_app_id": share, "snapshot_id": "v1", "sha256": "sample"}
@@ -43,8 +48,14 @@ class SharePromptTests(unittest.TestCase):
                 )
 
         def call(*args):
-            with redirect_stdout(io.StringIO()) as output:
+            with (
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()) as diagnostic,
+            ):
                 self.assertEqual(runner.main(list(args)), 0)
+            events.extend(
+                json.loads(line) for line in diagnostic.getvalue().splitlines() if line
+            )
             return output.getvalue()
 
         with (
@@ -52,9 +63,12 @@ class SharePromptTests(unittest.TestCase):
             patch.object(Path, "home", return_value=Path(temp)),
             patch.object(runner, "system_keyring", return_value=store),
             patch.object(runner, "read_access_token", return_value="tester") as prompt,
-            patch.object(runner, "request_json", return_value={"id": "test-user"}) as profile,
+            patch.object(
+                runner, "request_json", return_value={"id": "test-user"}
+            ) as profile,
             patch("frevana_runner.packs.request_json", side_effect=descriptor),
             patch("frevana_runner.packs.download", side_effect=download),
+            patch("frevana_runner.runs.request_json", return_value=[]) as usage,
         ):
             call("login")
             self.assertEqual(vault, {(runner.TEST_SERVICE, ORIGINS["production"]): "tester"})
@@ -66,6 +80,19 @@ class SharePromptTests(unittest.TestCase):
                 definition = json.loads((Path(info["pack_root"]) / "job.json").read_text())["jobs"][0]
                 _, *arguments = shlex.split(definition["prompt"])
                 call("exec", url, "--", sys.executable, "-I", *arguments)
+                run_id = events[-1]["run_id"]
+                self.assertEqual(json.loads(call("usage", url, run_id)), [])
+                call(
+                    "exec",
+                    "--run-id",
+                    run_id,
+                    url,
+                    "--",
+                    sys.executable,
+                    "-I",
+                    *arguments,
+                )
+                self.assertEqual(events[-1]["run_id"], run_id)
                 data = Path(info["data_root"])
                 call("result", url, job, "--save", str(data / "output.json"))
                 shares[job] = (url, data)
@@ -73,6 +100,14 @@ class SharePromptTests(unittest.TestCase):
             for job, (url, _) in shares.items():
                 self.assertEqual(json.loads(call("result", url, job)), {"job": job})
             prompt.assert_called_once()
+            self.assertEqual(usage.call_count, 6)
+            for request in usage.call_args_list:
+                self.assertTrue(
+                    request.args[0].startswith(
+                        ORIGINS["production"] + "/credits/usage-by-run?"
+                    )
+                )
+                self.assertEqual(request.kwargs["bearer"], "tester")
             profile.assert_called_with(ORIGINS["production"] + "/users/me", bearer="tester")
             with self.assertRaisesRegex(RunnerError, "development login"):
                 call("prepare", "https://dev-www.frevana.com/agentapp/s/paint")

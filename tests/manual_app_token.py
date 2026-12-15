@@ -3,10 +3,10 @@
 import argparse
 import getpass
 import re
-import secrets
 import sys
 import warnings
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -60,6 +60,7 @@ class TestSession:
     root: Path
     user: str
     access_token: str = field(repr=False)
+    environment: str
 
     @property
     def business_api(self):
@@ -94,24 +95,15 @@ def app_session(environment, access_token):
         raise
     root = Path.home() / ".frevana" / "agent-app-runner" / "app-token-test" / environment
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return TestSession(api, root, user, access_token)
+    return TestSession(api, root, user, access_token, environment)
 
 
 def run_cli(environment, upstream, action, arguments):
-    # The child gets a per-run bearer. Only the relay uses the App token upstream.
-    session = upstream
-    if action == "exec":
-        session = replace(upstream, access_token=secrets.token_urlsafe(32))
-
-    def relay_with_app_session(_credentials, user, child_token, *, on_credit_error=None):
-        return forwarding(
-            upstream, user, child_token,
-            allow_request=allowed_request, on_credit_error=on_credit_error,
-        )
-
     with (
-        patch.object(cli, "Credentials", return_value=session),
-        patch.object(cli, "forwarding", relay_with_app_session),
+        patch.object(cli, "Credentials", return_value=upstream),
+        patch.object(
+            cli, "forwarding", partial(forwarding, allow_request=allowed_request)
+        ),
     ):
         return cli.main(["--environment", environment, action, *arguments])
 
@@ -122,7 +114,8 @@ def main(argv=None):
         "--environment", choices=ORIGINS, help="Defaults to the share URL's environment"
     )
     parser.add_argument(
-        "action", help="login, logout, prepare, exec, result, or a share URL for a one-off check"
+        "action",
+        help="login, logout, prepare, exec, result, credits, usage, or a share URL for a one-off check",
     )
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
@@ -143,10 +136,18 @@ def main(argv=None):
 
     one_off = args.action.startswith("https://")
     if not one_off and (
-        args.action not in ("prepare", "exec", "result") or not args.arguments
+        args.action not in ("prepare", "exec", "result", "credits", "usage")
+        or not args.arguments
     ):
-        parser.error("Expected prepare, exec or result followed by a share URL")
-    share = args.action if one_off else args.arguments[0]
+        parser.error(
+            "Expected prepare, exec, result, credits or usage followed by a share URL"
+        )
+    share_index = (
+        2 if args.action == "exec" and args.arguments[:1] == ["--run-id"] else 0
+    )
+    if not one_off and len(args.arguments) <= share_index:
+        parser.error("Expected a share URL after --run-id <RUN_ID>")
+    share = args.action if one_off else args.arguments[share_index]
     environment = share_environment(share, args.environment)
     api = ORIGINS[environment]
     if not one_off:

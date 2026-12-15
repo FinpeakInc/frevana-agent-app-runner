@@ -201,6 +201,11 @@ class OAuthFixture:
                     pair["scope"] = fixture.token_scope
                 self.reply(pair)
 
+            def do_PUT(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                if not self.resource_request("PUT", body):
+                    self.reply({"error": "not_found"}, 404)
+
             def resource_request(self, method, body):
                 if not self.path.startswith(RESOURCE_PATH + "/"):
                     return False
@@ -223,6 +228,16 @@ class OAuthFixture:
                         )
                         self.end_headers()
                         self.wfile.write(b"Forbidden")
+                    elif method == "GET" and self.path == RESOURCE_PATH + "/users/me":
+                        self.reply({"id": "user-one"})
+                    elif method == "PUT" and self.path.startswith(
+                        RESOURCE_PATH + "/ai-team/"
+                    ):
+                        self.reply({"team_id": self.path.rsplit("/", 1)[1]})
+                    elif method == "GET" and self.path.startswith(
+                        RESOURCE_PATH + "/credits/usage-by-run?"
+                    ):
+                        self.reply([])
                     elif fixture.resource_handler:
                         result = fixture.resource_handler(
                             method, self.path, body, self.headers
@@ -290,6 +305,9 @@ class OAuthTests(unittest.TestCase):
         self.addCleanup(self.fixture.close)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        home = patch.object(Path, "home", return_value=Path(self.temp.name))
+        home.start()
+        self.addCleanup(home.stop)
         self.vault = Vault()
         self.now = 10
         self.creds = self.credentials()
@@ -723,6 +741,7 @@ result=json.load(u.urlopen(u.Request(base+'/service/status/'+job['id'], headers=
             command("--environment", "development", "logout")
             new_info = json.loads(command("prepare", share))
             self.assertNotEqual(new_info["data_root"], info["data_root"])
+            self.assertEqual(new_info["app_instance_id"], info["app_instance_id"])
             self.assertEqual(json.loads(command("result", share, "run")), {})
             self.assertEqual(
                 json.loads(Path(saved["path"]).read_text()),
@@ -730,6 +749,7 @@ result=json.load(u.urlopen(u.Request(base+'/service/status/'+job['id'], headers=
             )
         self.assertEqual(len(downloads), 2)
         self.assertEqual(len(self.fixture.clients), 1)
+        self.assertEqual(sum(r[0] == "PUT" for r in self.fixture.requests), 1)
         self.assertEqual(calls.count(("POST", RESOURCE_PATH + "/service/submit")), 1)
         self.assertIn(("GET", RESOURCE_PATH + "/service/status/existing-job"), calls)
         self.assertEqual(

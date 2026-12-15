@@ -46,7 +46,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def request_json(
-    url, *, form=None, payload=None, bearer=None, method=None, headers=None
+    url, *, form=None, payload=None, bearer=None, method=None, headers=None, timeout=45
 ):
     headers = dict(headers or {})
     data = None
@@ -60,7 +60,9 @@ def request_json(
         headers["Authorization"] = "Bearer " + bearer
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=45) as res:
+        with urllib.request.build_opener(NoRedirect()).open(
+            req, timeout=timeout
+        ) as res:
             raw = res.read(4 * 1024 * 1024)
     except urllib.error.HTTPError as e:
         try:

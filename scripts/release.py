@@ -3,12 +3,11 @@
 # dependencies = ["filelock>=3.13,<4", "keyring>=25,<26", "twine>=6,<8"]
 # ///
 
-"""Build and publish the Runner before deploying its website guide."""
+"""Build and publish the Runner or sync and verify its website guide."""
 
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -52,13 +51,6 @@ def configure_keychain():
 def version_and_filenames():
     with (ROOT / "pyproject.toml").open("rb") as file:
         version = tomllib.load(file)["project"]["version"]
-    guide = GUIDE.read_text()
-    pins = set(re.findall(rf"{PROJECT}==([^\s\"']+)", guide))
-    env_versions = set(re.findall(r"""agent-app-runner/venvs/([^\s"'`]+)""", guide))
-    if pins != {version} or env_versions != {version}:
-        raise SystemExit(
-            f"Update the package pins and environment paths in SKILL.md to {version}."
-        )
     stem = f"{PROJECT.replace('-', '_')}-{version}"
     return version, (f"{stem}-py3-none-any.whl", f"{stem}.tar.gz")
 
@@ -159,9 +151,7 @@ def main():
     commands.add_parser("build", help="test, build and smoke-install a release locally")
     upload = commands.add_parser("publish", help="upload and verify a built release")
     upload.add_argument("artifact_directory", type=Path)
-    commands.add_parser(
-        "sync-guide", help="copy the guide after its pin is live on PyPI"
-    )
+    commands.add_parser("sync-guide", help="copy SKILL.md to the frevana-web checkout")
     commands.add_parser(
         "verify-guide", help="compare the production guide with the local guide"
     )
@@ -170,8 +160,8 @@ def main():
         configure_keychain()
         return
 
-    version, filenames = version_and_filenames()
     if args.command == "build":
+        version, filenames = version_and_filenames()
         run(sys.executable, "-m", "unittest", "discover", "-s", "tests")
         dist = ROOT / "dist"
         dist.mkdir(exist_ok=True)
@@ -181,13 +171,10 @@ def main():
         smoke_install(wheel)
         print(f"Release files ready in {output.relative_to(ROOT)}")
     elif args.command == "publish":
+        version, filenames = version_and_filenames()
         artifacts = artifact_check(args.artifact_directory.resolve(), filenames)
         publish(artifacts, version)
     elif args.command == "sync-guide":
-        if not set(filenames) <= pypi_files(version).keys():
-            raise SystemExit(
-                f"Publish both files for {PROJECT}=={version} before syncing the guide."
-            )
         if not WEB_GUIDE.parent.is_dir():
             raise SystemExit(
                 "Expected the frevana-web checkout next to the Runner checkout."

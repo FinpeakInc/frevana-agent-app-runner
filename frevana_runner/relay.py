@@ -3,7 +3,6 @@
 import contextlib
 import hmac
 import http.client
-import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -63,10 +62,10 @@ def body_chunks(handler, length, chunked):
 
 @contextlib.contextmanager
 def forwarding(
-    credentials, grant, initial_token, *, allow_request=None, on_credit_error=None
+    credentials, grant, local_token, *, allow_request=None, on_credit_error=None
 ):
-    prefix = "/" + secrets.token_urlsafe(32)
     upstream = urlsplit(credentials.business_api)
+    resource_path = upstream.path.rstrip("/")
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 60
@@ -78,15 +77,21 @@ def forwarding(
             local = f"127.0.0.1:{server.server_port}"
             if (
                 self.headers.get("host") != local
-                or not self.path.startswith(prefix + "/")
+                or not self.path.startswith("/")
                 or not hmac.compare_digest(
                     self.headers.get("Authorization", "").encode(),
-                    ("Bearer " + initial_token).encode(),
+                    ("Bearer " + local_token).encode(),
                 )
             ):
                 self.send_error(403)
                 return
-            target = self.path[len(prefix) :]
+            # Check both request forms against the same business path.
+            target = self.path
+            if resource_path and (
+                target.startswith(resource_path + "/")
+                or target.partition("?")[0] == resource_path
+            ):
+                target = target[len(resource_path) :]
             if target.startswith("//") or urlsplit(target).netloc:
                 self.send_error(400)
                 return
@@ -138,7 +143,7 @@ def forwarding(
                 )
                 conn.request(
                     self.command,
-                    upstream.path.rstrip("/") + target,
+                    resource_path + target,
                     body=body,
                     headers=headers,
                     encode_chunked=bool(encoding),
@@ -193,7 +198,7 @@ def forwarding(
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}{prefix}"
+            yield f"http://127.0.0.1:{server.server_port}"
         finally:
             server.shutdown()
             thread.join()
